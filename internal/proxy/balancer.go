@@ -8,9 +8,9 @@ import (
 	"time"
 )
 
-// epsilon is a small value used to avoid division by zero when calculating rates and
-// used as toleration when comparing floats.
-const epsilon = 1e-9
+// minimumLatency keeps a local or sub-millisecond peer from taking almost all
+// traffic. Peers below this floor receive equal weight.
+const minimumLatency = 10 * time.Millisecond
 
 // ProxyKeyHeader is the HTTP header used for sticky session identification
 const ProxyKeyHeader = "X-PROXY-KEY"
@@ -155,12 +155,7 @@ func (rr *LatencyBased) Update(servers []*Server) {
 	rr.servers = make([]*RatedServer, len(servers))
 
 	for i := range servers {
-		// Calculate the latency of the server in milliseconds
-		latency := float64(servers[i].node.Status.Latency.Milliseconds())
-		// Avoid division by zero by using a small epsilon value if latency is 0
-		if latency == 0 {
-			latency = epsilon
-		}
+		latency := max(servers[i].node.Status.Latency, minimumLatency).Seconds()
 		// Calculate the rate of the server as the inverse of its latency
 		rr.servers[i] = &RatedServer{
 			Server: servers[i],

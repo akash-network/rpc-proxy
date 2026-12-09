@@ -17,6 +17,8 @@ import (
 	"github.com/akash-network/rpc-proxy/internal/seed"
 )
 
+const epsilon = 1e-9
+
 func TestRoundRobin_NextServer(t *testing.T) {
 	servers := []*Server{
 		{

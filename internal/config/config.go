@@ -101,6 +101,13 @@ func Read(v *viper.Viper) (Config, error) {
 	if err := v.Unmarshal(&cfg); err != nil {
 		return Config{}, fmt.Errorf("unmarshalling config: %w", err)
 	}
+	if cfg.Server.Timeouts.Read < 0 || cfg.Server.Timeouts.Write < 0 || cfg.Health.ProxyRequestTimeout < 0 {
+		return Config{}, fmt.Errorf("read, write and proxy request timeouts must not be negative")
+	}
+	if cfg.Server.Timeouts.Write > 0 && cfg.Health.ProxyRequestTimeout > 0 &&
+		cfg.Server.Timeouts.Write <= cfg.Server.Timeouts.Read+cfg.Health.ProxyRequestTimeout {
+		return Config{}, fmt.Errorf("server.timeouts.write must exceed server.timeouts.read + health.proxy-request-timeout so upstream errors can reach clients")
+	}
 
 	return cfg, nil
 }

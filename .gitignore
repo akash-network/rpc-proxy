@@ -1,6 +1,7 @@
 *.pem
 
 dist/
+.cache/
 akash
 
 vendor
