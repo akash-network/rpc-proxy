@@ -24,7 +24,7 @@ Flags:
       --health.ejection-cooldown duration       How long an ejected peer stays out of rotation before it is eligible again (default 30s)
       --health.ejection-threshold int           Consecutive upstream transport failures before a peer is ejected, 0 disables (default 5)
       --health.healthy-threshold duration       Response time threshold for healthy nodes (default 10s)
-      --health.proxy-request-timeout duration   Timeout for proxied requests (default 15s)
+      --health.proxy-request-timeout duration   Timeout for proxied requests and upgrade handshakes (default 8s)
   -h, --help                                    help for akash-proxy
       --seed.additional-nodes.grpc strings      Comma-separated list of additional gRPC nodes
       --seed.additional-nodes.rest strings      Comma-separated list of additional REST nodes
@@ -36,7 +36,7 @@ Flags:
       --server.listen-grpc string               Address to listen on for gRPC requests (default ":9090")
       --server.timeouts.idle duration           Server idle timeout (default 10s)
       --server.timeouts.read duration           Server read timeout (default 10s)
-      --server.timeouts.write duration          Server write timeout (default 10s)
+      --server.timeouts.write duration          Server write timeout (default 20s)
       --tls.autocert.email string               Email for Let's Encrypt certificates
       --tls.autocert.hosts strings              Comma-separated list of domains for Let's Encrypt
       --tls.cert string                         Path to TLS certificate file
@@ -55,12 +55,14 @@ Using your own certificates:
 ```bash
 # Using localhost certificates (for development)
 go run cmd/main.go \
-  --tls-cert=./localhost.pem \
-  --tls-key=./localhost-key.pem
+  --server.listen=:https \
+  --tls.cert=./localhost.pem \
+  --tls.key=./localhost-key.pem
 
 # Or using environment variables
 export AKASH_PROXY_TLS_CERT=localhost.pem
 export AKASH_PROXY_TLS_KEY=localhost-key.pem
+export AKASH_PROXY_SERVER_LISTEN=:https
 go run cmd/main.go
 
 # Or using a config file
@@ -68,6 +70,18 @@ go run cmd/main.go --config=./testdata/local.yaml
 ```
 
 ## Monitoring
+
+Keep `server.timeouts.write` above the sum of `server.timeouts.read` and
+`health.proxy-request-timeout`. This leaves time to return an upstream timeout
+before the client connection's write deadline. The defaults are 10s, 8s, and 20s
+for read, upstream, and write respectively. A timed-out upstream returns HTTP 504.
+The upstream deadline covers WebSocket handshakes, but ends after a successful
+upgrade so ongoing block subscriptions remain connected.
+
+Latency weighting uses a 10ms floor, giving equally fast local peers equal weight
+and preventing a sub-millisecond probe from monopolizing keyless traffic. Readiness
+is false with an empty backend pool or during shutdown. Backend outages do not
+change liveness after initialization.
 
 ### Deploying locally
 You can deploy the monitoring stack locally by running docker compose.

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/akash-network/rpc-proxy/internal/halt"
 	"github.com/akash-network/rpc-proxy/internal/metrics"
@@ -38,6 +39,7 @@ type Proxy struct {
 	servers []*Server
 
 	initialized  atomic.Bool
+	available    atomic.Bool
 	shuttingDown atomic.Bool
 	lb           LoadBalancer
 	haltDetector *halt.Detector
@@ -45,7 +47,7 @@ type Proxy struct {
 
 type Updater func(s seed.Seed)
 
-func (p *Proxy) Ready() bool { return p.initialized.Load() }
+func (p *Proxy) Ready() bool { return p.available.Load() && !p.shuttingDown.Load() }
 
 type haltErrorResponse struct {
 	Error string `json:"error"`
@@ -128,8 +130,9 @@ func (p *Proxy) doUpdate(providers []seed.Node) error {
 		return true
 	})
 
-	p.initialized.Store(true)
 	p.lb.Update(p.servers)
+	p.available.Store(len(p.servers) > 0)
+	p.initialized.Store(true)
 
 	return nil
 }
@@ -152,6 +155,35 @@ func (p *Proxy) Start(ctx context.Context, update Updater) {
 			}
 		}()
 	})
+}
+
+// forward bounds an upstream request through its response body. A successful
+// protocol upgrade ends that deadline: a block subscription lives until either
+// endpoint closes it, not just until the next request timeout.
+func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, srv *Server, proxyType string) {
+	ctx, cancel := context.WithCancelCause(r.Context())
+	defer cancel(context.Canceled)
+
+	var timeout *time.Timer
+	if p.cfg.ProxyRequestTimeout > 0 {
+		timeout = time.AfterFunc(p.cfg.ProxyRequestTimeout, func() {
+			cancel(context.DeadlineExceeded)
+		})
+		defer timeout.Stop()
+	}
+
+	proxy := newRedirectFollowingReverseProxy(srv, p.log, proxyType)
+	modifyResponse := proxy.ModifyResponse
+	proxy.ModifyResponse = func(resp *http.Response) error {
+		if resp.StatusCode == http.StatusSwitchingProtocols && timeout != nil {
+			timeout.Stop()
+			if err := context.Cause(ctx); err != nil {
+				return err
+			}
+		}
+		return modifyResponse(resp)
+	}
+	proxy.ServeHTTP(w, r.WithContext(ctx))
 }
 
 // newRedirectFollowingReverseProxy creates a configured httputil.ReverseProxy that automatically follows 301 redirects.
@@ -241,6 +273,9 @@ func newRedirectFollowingReverseProxy(srv *Server, log *slog.Logger, proxyType s
 			return nil
 		},
 		ErrorHandler: func(writer http.ResponseWriter, request *http.Request, err error) {
+			if cause := context.Cause(request.Context()); cause != nil {
+				err = cause
+			}
 			// A client hangup cancels the request context. That is not the peer's
 			// fault, so it must not count toward ejection.
 			if !errors.Is(err, context.Canceled) {
@@ -248,7 +283,11 @@ func newRedirectFollowingReverseProxy(srv *Server, log *slog.Logger, proxyType s
 				metrics.IncrementUpstreamError(proxyType, srv.Url.String())
 			}
 			log.Error("reverse proxy error", "error", err)
-			http.Error(writer, "could not proxy request", http.StatusInternalServerError)
+			status := http.StatusInternalServerError
+			if errors.Is(err, context.DeadlineExceeded) {
+				status = http.StatusGatewayTimeout
+			}
+			http.Error(writer, "could not proxy request", status)
 		},
 	}
 }

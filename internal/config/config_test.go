@@ -17,7 +17,7 @@ var customTestConfig = Config{
 		ListenGRPC: ":9091",
 		Timeouts: TimeoutConfig{
 			Read:  15 * time.Second,
-			Write: 20 * time.Second,
+			Write: 60 * time.Second,
 			Idle:  25 * time.Second,
 		},
 	},

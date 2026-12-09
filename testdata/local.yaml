@@ -3,7 +3,7 @@ server:
   listen-grpc: ":9091"
   timeouts:
     read: "10s"
-    write: "10s"
+    write: "20s"
     idle: "10s"
 
 tls:
@@ -25,7 +25,7 @@ seed:
 
 health:
   healthy-threshold: "10s"
-  proxy-request-timeout: "15s"
+  proxy-request-timeout: "8s"
   ejection-threshold: 5
   ejection-cooldown: "30s"
 

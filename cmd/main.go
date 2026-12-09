@@ -87,7 +87,7 @@ func NewRootCmd(v *viper.Viper) *cobra.Command {
 	rootCmd.PersistentFlags().String("server.listen-grpc", ":25568", "Address to listen on for gRPC requests")
 	rootCmd.PersistentFlags().Bool("server.grpc-tls", true, "Enable TLS for gRPC server")
 	rootCmd.PersistentFlags().Duration("server.timeouts.read", 10*time.Second, "Server read timeout")
-	rootCmd.PersistentFlags().Duration("server.timeouts.write", 10*time.Second, "Server write timeout")
+	rootCmd.PersistentFlags().Duration("server.timeouts.write", 20*time.Second, "Server write timeout")
 	rootCmd.PersistentFlags().Duration("server.timeouts.idle", 10*time.Second, "Server idle timeout")
 
 	// TLS configuration
@@ -107,7 +107,7 @@ func NewRootCmd(v *viper.Viper) *cobra.Command {
 
 	// Health configuration
 	rootCmd.PersistentFlags().Duration("health.healthy-threshold", 10*time.Second, "Response time threshold for healthy nodes")
-	rootCmd.PersistentFlags().Duration("health.proxy-request-timeout", 15*time.Second, "Timeout for proxied requests")
+	rootCmd.PersistentFlags().Duration("health.proxy-request-timeout", 8*time.Second, "Timeout for proxied requests and upgrade handshakes")
 	rootCmd.PersistentFlags().Int("health.ejection-threshold", 5, "Consecutive upstream transport failures before a peer is ejected (0 disables)")
 	rootCmd.PersistentFlags().Duration("health.ejection-cooldown", 30*time.Second, "How long an ejected peer stays out of rotation before it is eligible again")
 
@@ -205,7 +205,7 @@ func runProxy(cfg config.Config) error {
 	restProxyHandler := proxy.NewRestProxy(restListener, cfg.Health, log, proxy.NewStickyLatencyBased(log, blockTime), nil)
 	grpcProxyHandler := proxy.NewGRPCProxy(grpcListener, log, proxy.NewStickyLatencyBased(log, blockTime), nil)
 
-	ctx, proxyCtxCancel := context.WithCancel(context.Background())
+	ctx, proxyCtxCancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer proxyCtxCancel()
 	seeder.Start(ctx)
 	if haltDetector != nil {
@@ -220,31 +220,20 @@ func runProxy(cfg config.Config) error {
 
 	proxyGroup, ctx := errgroup.WithContext(ctx)
 
-	done := make(chan os.Signal, 1)
-	signal.Notify(done, os.Interrupt, syscall.SIGINT, syscall.SIGTERM)
-
-	go func() {
-		<-done
-		proxyCtxCancel()
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	proxyGroup.Go(func() error {
+		<-ctx.Done()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		if err := srv.Shutdown(ctx); err != nil {
-			log.Error("could not close server", "error", err)
-			os.Exit(1)
+		var shutdownGroup errgroup.Group
+		servers := []*http.Server{srv, grpcServer}
+		if metricsServer != nil {
+			servers = append(servers, metricsServer)
 		}
-
-		if err := grpcServer.Shutdown(ctx); err != nil {
-			log.Error("could not close server", "error", err)
-			os.Exit(1)
+		for _, server := range servers {
+			shutdownGroup.Go(func() error { return server.Shutdown(shutdownCtx) })
 		}
-
-		if cfg.Metrics.Enabled && metricsServer != nil {
-			if err := metricsServer.Shutdown(ctx); err != nil {
-				log.Error("could not close metrics server", "error", err)
-				os.Exit(1)
-			}
-		}
-	}()
+		return shutdownGroup.Wait()
+	})
 
 	proxyGroup.Go(func() error {
 		log.Info("starting server", "addr", srv.Addr)

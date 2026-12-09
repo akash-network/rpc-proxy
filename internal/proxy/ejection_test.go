@@ -136,6 +136,6 @@ func TestProxyRequestTimeoutCutsStalledUpstream(t *testing.T) {
 	require.NoError(t, err, "request must be cut by the proxy, not hang until the client timeout")
 	defer resp.Body.Close()
 
-	require.Equal(t, http.StatusInternalServerError, resp.StatusCode)
+	require.Equal(t, http.StatusGatewayTimeout, resp.StatusCode)
 	require.Less(t, time.Since(start), time.Second, "request must be cut near the proxy timeout")
 }
